@@ -14,7 +14,13 @@ data class UserAccount(
     val accountStatus: String = ACCOUNT_STATUS_ACTIVE,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+    val onboardingCompleted: Boolean = false,
+    @ServerTimestamp val onboardingCompletedAt: Timestamp? = null,
+    val profile: OnboardingProfile? = null,
 ) {
+    val hasCompleteOnboarding: Boolean
+        get() = onboardingCompleted && profile?.isCompleteAndValid() == true
+
     val initials: String
         get() = fullName.trim()
             .split(" ")

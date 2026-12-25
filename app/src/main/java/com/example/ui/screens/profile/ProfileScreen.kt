@@ -20,7 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -28,8 +30,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -45,8 +45,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.data.model.UserProfile
+import com.example.data.model.OnboardingDraft
+import com.example.data.model.UserAccount
 import com.example.ui.components.DarkBrandHeroSurface
 import com.example.ui.components.DemoNoticeBanner
 import com.example.ui.components.InitialsAvatar
@@ -56,30 +58,35 @@ import com.example.ui.theme.ForestGreen
 import com.example.ui.theme.InkPrimary
 import com.example.ui.theme.InkSecondary
 import com.example.ui.theme.LimeGreen
+import com.example.ui.theme.LimeGreenSoft
 import com.example.ui.theme.OnLimeGreen
-import com.example.ui.theme.OutlineStrong
 import com.example.ui.theme.OutlineSubtle
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.WarmOffWhite
 
 @Composable
 fun ProfileScreen(
-    user: UserProfile,
-    accountStatus: String,
+    userAccount: UserAccount,
+    workoutRemindersEnabled: Boolean,
+    gentleCheckInsEnabled: Boolean,
+    podUpdatesEnabled: Boolean,
     isSyncingProfile: Boolean,
+    isSavingProfile: Boolean,
     profileError: String?,
-    onEditProfile: (name: String, experience: String, goal: String, availability: String) -> Unit,
+    profileSaveSuccessMessage: String?,
+    onSaveProfile: (draft: OnboardingDraft, onResult: (Boolean) -> Unit) -> Unit,
+    onClearMessages: () -> Unit,
     onToggleWorkoutReminders: (Boolean) -> Unit,
     onToggleGentleCheckIns: (Boolean) -> Unit,
     onTogglePodUpdates: (Boolean) -> Unit,
     onOpenReturnPass: () -> Unit,
     onOpenExerciseLibrary: () -> Unit,
-    onOpenOnboardingReview: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showEditDialog by remember { mutableStateOf(false) }
+    var showEditSheet by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    val profile = userAccount.profile
 
     Box(
         modifier = modifier
@@ -102,6 +109,69 @@ fun ProfileScreen(
                 )
             }
 
+            if (profileSaveSuccessMessage != null) {
+                item(key = "save_success") {
+                    Surface(
+                        onClick = onClearMessages,
+                        shape = RoundedCornerShape(14.dp),
+                        color = LimeGreenSoft,
+                        border = BorderStroke(1.dp, ForestGreen.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_success_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Saved",
+                                tint = ForestGreen,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = profileSaveSuccessMessage,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = ForestGreen,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (profileError != null && !showEditSheet) {
+                item(key = "profile_error") {
+                    Surface(
+                        onClick = onClearMessages,
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_error_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = "Error",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = profileError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+
             item(key = "profile_card") {
                 DarkBrandHeroSurface {
                     Column(modifier = Modifier.padding(20.dp)) {
@@ -111,41 +181,38 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             InitialsAvatar(
-                                initials = user.initials,
+                                initials = userAccount.initials,
                                 size = 56.dp,
                                 backgroundColor = LimeGreen,
                                 contentColor = OnLimeGreen,
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = user.name,
+                                    text = userAccount.fullName,
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = WarmOffWhite,
+                                    modifier = Modifier.testTag("profile_display_name"),
                                 )
                                 Text(
-                                    text = user.email,
+                                    text = userAccount.email,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = WarmOffWhite.copy(alpha = 0.78f),
+                                    color = WarmOffWhite.copy(alpha = 0.8f),
+                                    modifier = Modifier.testTag("profile_display_email"),
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 SoftTagChip(
-                                    label = if (isSyncingProfile) "Syncing account…" else "Account: $accountStatus",
+                                    label = if (isSyncingProfile) "Syncing account…" else "Account: ${userAccount.accountStatus}",
                                     containerColor = LimeGreen,
                                     contentColor = OnLimeGreen,
                                 )
-                                if (profileError != null) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = profileError,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LimeGreen,
-                                    )
-                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                         Surface(
-                            onClick = { showEditDialog = true },
+                            onClick = {
+                                onClearMessages()
+                                showEditSheet = true
+                            },
                             shape = RoundedCornerShape(12.dp),
                             color = WarmOffWhite.copy(alpha = 0.14f),
                             modifier = Modifier
@@ -184,18 +251,24 @@ fun ProfileScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "Workout preferences",
+                            text = "Your beginner profile",
                             style = MaterialTheme.typography.titleMedium,
                             color = ForestGreen,
                         )
                         Spacer(modifier = Modifier.height(12.dp))
-                        PreferenceRow("Experience", user.experienceLevel)
+                        PreferenceRow("Age range", profile?.ageRange.orEmpty().ifEmpty { "Not set" })
                         HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
-                        PreferenceRow("Primary Goal", user.primaryGoal)
+                        PreferenceRow("Experience", profile?.fitnessExperience.orEmpty().ifEmpty { "Not set" })
                         HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
-                        PreferenceRow("Weekly Pace", user.weeklyAvailability)
+                        PreferenceRow("Primary goal", profile?.primaryGoal.orEmpty().ifEmpty { "Not set" })
                         HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
-                        PreferenceRow("Preferred Days", user.preferredDays.joinToString(", "))
+                        PreferenceRow("Workout location", profile?.workoutLocation.orEmpty().ifEmpty { "Not set" })
+                        HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
+                        PreferenceRow("Weekly availability", profile?.formattedWeeklyAvailability ?: "Not set")
+                        HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
+                        PreferenceRow("Preferred days", profile?.formattedPreferredDays ?: "Not set")
+                        HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
+                        PreferenceRow("Environment", profile?.workoutPreference.orEmpty().ifEmpty { "Not set" })
                     }
                 }
             }
@@ -209,7 +282,7 @@ fun ProfileScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "Notification preferences (UI demo)",
+                            text = "Notification preferences (local UI)",
                             style = MaterialTheme.typography.titleMedium,
                             color = ForestGreen,
                         )
@@ -217,7 +290,7 @@ fun ProfileScreen(
                         ToggleSettingRow(
                             title = "Workout reminders",
                             subtitle = "Gentle heads-up on your preferred days.",
-                            checked = user.workoutRemindersEnabled,
+                            checked = workoutRemindersEnabled,
                             onCheckedChange = onToggleWorkoutReminders,
                             testTag = "toggle_workout_reminders",
                         )
@@ -225,7 +298,7 @@ fun ProfileScreen(
                         ToggleSettingRow(
                             title = "Supportive check-ins",
                             subtitle = "Friendly Return Pass prompts if you pause.",
-                            checked = user.gentleCheckInsEnabled,
+                            checked = gentleCheckInsEnabled,
                             onCheckedChange = onToggleGentleCheckIns,
                             testTag = "toggle_gentle_checkins",
                         )
@@ -233,7 +306,7 @@ fun ProfileScreen(
                         ToggleSettingRow(
                             title = "Pod activity notes",
                             subtitle = "Updates from your optional beginner pod.",
-                            checked = user.podUpdatesEnabled,
+                            checked = podUpdatesEnabled,
                             onCheckedChange = onTogglePodUpdates,
                             testTag = "toggle_pod_updates",
                         )
@@ -266,17 +339,9 @@ fun ProfileScreen(
                         )
                         HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(horizontal = 18.dp))
                         SettingsActionRow(
-                            icon = Icons.Rounded.Edit,
-                            title = "Revisit Onboarding",
-                            subtitle = "Step through your starter setup again",
-                            onClick = onOpenOnboardingReview,
-                            testTag = "profile_onboarding_row",
-                        )
-                        HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(horizontal = 18.dp))
-                        SettingsActionRow(
                             icon = Icons.Rounded.Info,
                             title = "About First Reps",
-                            subtitle = "Mission, version, and Phase 1 scope",
+                            subtitle = "Mission, version, and Phase 3 scope",
                             onClick = { showAboutDialog = true },
                             testTag = "profile_about_row",
                         )
@@ -293,83 +358,28 @@ fun ProfileScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 DemoNoticeBanner(
-                    text = "Account name & email sync with Cloud Firestore (users/{uid}). Workout preferences stay local until Phase 3.",
+                    text = "Your account, onboarding responses, and profile preferences sync privately with Cloud Firestore (users/{uid}).",
                 )
                 Spacer(modifier = Modifier.height(14.dp))
             }
         }
     }
 
-    if (showEditDialog) {
-        var nameInput by remember { mutableStateOf(user.name) }
-        var expInput by remember { mutableStateOf(user.experienceLevel) }
-        var goalInput by remember { mutableStateOf(user.primaryGoal) }
-        var availInput by remember { mutableStateOf(user.weeklyAvailability) }
-
-        val fieldColors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = ForestGreen,
-            unfocusedBorderColor = OutlineStrong.copy(alpha = 0.7f),
-            focusedContainerColor = SurfaceCard,
-            unfocusedContainerColor = SurfaceCard,
-        )
-
-        AlertDialog(
-            onDismissRequest = { showEditDialog = false },
-            containerColor = WarmOffWhite,
-            title = {
-                Text(
-                    text = "Edit profile (demo)",
-                    color = ForestGreen,
-                    style = MaterialTheme.typography.titleLarge,
-                )
+    if (showEditSheet) {
+        EditProfileSheet(
+            initialDraft = OnboardingDraft.fromAccount(userAccount),
+            email = userAccount.email,
+            isSaving = isSavingProfile,
+            serverError = profileError,
+            onDismiss = {
+                onClearMessages()
+                showEditSheet = false
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Name") },
-                        singleLine = true,
-                        colors = fieldColors,
-                        modifier = Modifier.testTag("edit_profile_name_input"),
-                    )
-                    OutlinedTextField(
-                        value = expInput,
-                        onValueChange = { expInput = it },
-                        label = { Text("Experience") },
-                        singleLine = true,
-                        colors = fieldColors,
-                    )
-                    OutlinedTextField(
-                        value = goalInput,
-                        onValueChange = { goalInput = it },
-                        label = { Text("Primary goal") },
-                        singleLine = true,
-                        colors = fieldColors,
-                    )
-                    OutlinedTextField(
-                        value = availInput,
-                        onValueChange = { availInput = it },
-                        label = { Text("Weekly pace") },
-                        singleLine = true,
-                        colors = fieldColors,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onEditProfile(nameInput, expInput, goalInput, availInput)
-                        showEditDialog = false
-                    },
-                    modifier = Modifier.testTag("save_profile_button"),
-                ) {
-                    Text("Save", color = ForestGreen, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditDialog = false }) {
-                    Text("Cancel", color = InkSecondary)
+            onSave = { updatedDraft ->
+                onSaveProfile(updatedDraft) { success ->
+                    if (success) {
+                        showEditSheet = false
+                    }
                 }
             },
         )
@@ -395,7 +405,7 @@ fun ProfileScreen(
                         color = InkSecondary,
                     )
                     Text(
-                        text = "Phase 1 Foundation · Local demo data only.",
+                        text = "Phase 3 · Personalised onboarding & private Firestore profiles.",
                         style = MaterialTheme.typography.labelSmall,
                         color = InkSecondary,
                     )
@@ -421,11 +431,14 @@ private fun PreferenceRow(label: String, value: String) {
             text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = InkSecondary,
+            modifier = Modifier.padding(end = 12.dp),
         )
         Text(
             text = value,
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
             color = InkPrimary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }

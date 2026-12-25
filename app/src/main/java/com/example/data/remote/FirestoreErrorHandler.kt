@@ -56,6 +56,49 @@ fun handleFirestoreError(
     }
 
     val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
+    try {
+        Log.e("FirestoreError", "Firestore Error: $jsonString")
+    } catch (_: RuntimeException) {
+        // Ignore android.util.Log not mocked in pure JVM unit tests
+    }
     return jsonString
+}
+
+fun friendlyFirestoreErrorMessage(
+    exception: Throwable?,
+    fallback: String = "Something went wrong while saving your details. Please try again.",
+): String {
+    if (exception == null) return fallback
+    val firestoreException = generateSequence(exception) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+
+    return when (firestoreException?.code) {
+        FirebaseFirestoreException.Code.UNAVAILABLE,
+        FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+        -> "You appear to be offline or the connection timed out. Check your internet and try again."
+
+        FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+            "We couldn't update your profile right now due to an account permission issue. Please sign out, sign back in, and try again."
+
+        FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+            "Your session has expired. Please sign in again to continue."
+
+        FirebaseFirestoreException.Code.INVALID_ARGUMENT ->
+            "Some of your profile details didn't look right. Please review your selections and try again."
+
+        FirebaseFirestoreException.Code.ABORTED,
+        FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED,
+        -> "The service is temporarily busy. Please wait a moment and try again."
+
+        null -> if (exception is IllegalArgumentException && !exception.message.isNullOrBlank()) {
+            exception.message!!
+        } else if (exception is IllegalStateException && exception.message?.contains("signed in", ignoreCase = true) == true) {
+            "Your session has expired. Please sign in again to continue."
+        } else {
+            fallback
+        }
+
+        else -> fallback
+    }
 }

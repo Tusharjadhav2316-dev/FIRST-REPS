@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
@@ -36,11 +38,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,10 +60,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
+import com.example.data.model.OnboardingDraft
 import com.example.data.remote.FirestoreDataSource
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.UserRepository
 import com.example.ui.components.FirstRepsBrandMark
+import com.example.ui.components.PrimaryButton
+import com.example.ui.components.SecondaryButton
 import com.example.ui.screens.auth.LoginScreen
 import com.example.ui.screens.auth.SignUpScreen
 import com.example.ui.screens.exercise.ExerciseLibraryScreen
@@ -148,7 +157,7 @@ fun FirstRepsApp(
 
     when (val state = authUiState) {
         AuthUiState.Loading -> {
-            AuthLoadingScreen()
+            AuthLoadingScreen("Checking your session…")
         }
 
         AuthUiState.Unauthenticated -> {
@@ -163,22 +172,56 @@ fun FirstRepsApp(
 
         is AuthUiState.Authenticated -> {
             key(state.uid) {
-                AuthenticatedAppContent(
-                    authState = state,
-                    onUpdateFullName = { fullName ->
-                        authViewModel.updateAccountFullName(fullName)
-                    },
-                    onLogout = {
-                        authViewModel.signOut(context)
-                    },
-                )
+                when {
+                    !state.hasLoadedAccount && state.profileLoadError != null -> {
+                        AccountLoadErrorScreen(
+                            message = state.profileLoadError,
+                            onRetry = authViewModel::retryLoadAccount,
+                            onSignOut = { authViewModel.signOut(context) },
+                        )
+                    }
+
+                    !state.hasLoadedAccount -> {
+                        AuthLoadingScreen("Loading your profile…")
+                    }
+
+                    !state.userAccount.hasCompleteOnboarding -> {
+                        var onboardingDraft by remember(state.uid) {
+                            mutableStateOf(OnboardingDraft.fromAccount(state.userAccount))
+                        }
+                        OnboardingScreen(
+                            draft = onboardingDraft,
+                            isSaving = state.isSavingOnboarding,
+                            errorMessage = state.onboardingError,
+                            onDraftChange = { onboardingDraft = it },
+                            onSubmit = { submitted ->
+                                authViewModel.completeOnboarding(submitted)
+                            },
+                            onClearError = authViewModel::clearOnboardingError,
+                            onSignOutRequested = { authViewModel.signOut(context) },
+                        )
+                    }
+
+                    else -> {
+                        AuthenticatedAppContent(
+                            authState = state,
+                            onSaveProfile = { draft, onResult ->
+                                authViewModel.saveProfileChanges(draft) { success, _ ->
+                                    onResult(success)
+                                }
+                            },
+                            onClearProfileMessages = authViewModel::clearProfileMessages,
+                            onLogout = { authViewModel.signOut(context) },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun AuthLoadingScreen() {
+private fun AuthLoadingScreen(message: String) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -198,9 +241,62 @@ private fun AuthLoadingScreen() {
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "Checking your session…",
+                text = message,
                 style = MaterialTheme.typography.bodySmall,
                 color = InkSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AccountLoadErrorScreen(
+    message: String,
+    onRetry: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WarmOffWhite)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 420.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = "Unable to load profile",
+                tint = ForestGreen,
+                modifier = Modifier.size(44.dp),
+            )
+            Text(
+                text = "Couldn't load your profile",
+                style = MaterialTheme.typography.headlineSmall,
+                color = ForestGreen,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = InkSecondary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            PrimaryButton(
+                text = "Try Again",
+                onClick = onRetry,
+                testTag = "account_load_retry_button",
+            )
+            SecondaryButton(
+                text = "Sign Out",
+                onClick = onSignOut,
+                testTag = "account_load_signout_button",
             )
         }
     }
@@ -275,7 +371,8 @@ private fun UnauthenticatedNavHost(
 @Composable
 private fun AuthenticatedAppContent(
     authState: AuthUiState.Authenticated,
-    onUpdateFullName: (String) -> Unit,
+    onSaveProfile: (OnboardingDraft, (Boolean) -> Unit) -> Unit,
+    onClearProfileMessages: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val featureViewModel: FirstRepsViewModel = viewModel(key = authState.uid)
@@ -354,27 +451,12 @@ private fun AuthenticatedAppContent(
                 enterTransition = { fadeIn() },
                 exitTransition = { fadeOut() },
             ) {
-                composable(Screen.Onboarding.route) {
-                    OnboardingScreen(
-                        onboarding = uiState.onboarding,
-                        userName = uiState.user.name,
-                        onSelectExperience = featureViewModel::updateOnboardingExperience,
-                        onSelectGoal = featureViewModel::updateOnboardingGoal,
-                        onSelectAvailability = featureViewModel::updateOnboardingAvailability,
-                        onSelectGymAccess = featureViewModel::updateOnboardingGymAccess,
-                        onToggleDay = featureViewModel::toggleOnboardingDay,
-                        onStepChange = featureViewModel::setOnboardingStep,
-                        onComplete = {
-                            featureViewModel.finishOnboarding()
-                            navController.popBackStack(Screen.Home.route, inclusive = false)
-                        },
-                        onExitToWelcome = { navController.popBackStack() },
-                    )
-                }
-
                 composable(Screen.Home.route) {
                     HomeScreen(
+                        userAccount = authState.userAccount,
                         uiState = uiState,
+                        isSyncingProfile = authState.isSyncingProfile,
+                        profileError = authState.profileError,
                         onStartWorkout = { sessionId ->
                             featureViewModel.resetWorkoutSessionDraft()
                             navController.navigate(Screen.WorkoutDetail.createRoute(sessionId))
@@ -410,25 +492,21 @@ private fun AuthenticatedAppContent(
 
                 composable(Screen.Profile.route) {
                     ProfileScreen(
-                        user = uiState.user,
-                        accountStatus = authState.userAccount.accountStatus,
+                        userAccount = authState.userAccount,
+                        workoutRemindersEnabled = uiState.user.workoutRemindersEnabled,
+                        gentleCheckInsEnabled = uiState.user.gentleCheckInsEnabled,
+                        podUpdatesEnabled = uiState.user.podUpdatesEnabled,
                         isSyncingProfile = authState.isSyncingProfile,
+                        isSavingProfile = authState.isSavingProfile,
                         profileError = authState.profileError,
-                        onEditProfile = { name, experience, goal, availability ->
-                            featureViewModel.updateUserProfileDemo(name, experience, goal, availability)
-                            if (name.trim().isNotEmpty() && name.trim() != authState.userAccount.fullName) {
-                                onUpdateFullName(name.trim())
-                            }
-                        },
+                        profileSaveSuccessMessage = authState.profileSaveSuccessMessage,
+                        onSaveProfile = onSaveProfile,
+                        onClearMessages = onClearProfileMessages,
                         onToggleWorkoutReminders = featureViewModel::toggleWorkoutReminders,
                         onToggleGentleCheckIns = featureViewModel::toggleGentleCheckIns,
                         onTogglePodUpdates = featureViewModel::togglePodUpdates,
                         onOpenReturnPass = { navController.navigate(Screen.ReturnPass.route) },
                         onOpenExerciseLibrary = { navController.navigate(Screen.ExerciseLibrary.route) },
-                        onOpenOnboardingReview = {
-                            featureViewModel.setOnboardingStep(0)
-                            navController.navigate(Screen.Onboarding.route)
-                        },
                         onLogout = {
                             featureViewModel.resetDemoSessionForLogout()
                             onLogout()

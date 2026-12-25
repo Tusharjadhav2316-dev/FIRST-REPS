@@ -8,8 +8,14 @@ sealed interface AuthUiState {
     data class Authenticated(
         val uid: String,
         val userAccount: UserAccount,
+        val hasLoadedAccount: Boolean = false,
         val isSyncingProfile: Boolean = false,
+        val profileLoadError: String? = null,
+        val isSavingOnboarding: Boolean = false,
+        val onboardingError: String? = null,
+        val isSavingProfile: Boolean = false,
         val profileError: String? = null,
+        val profileSaveSuccessMessage: String? = null,
     ) : AuthUiState
 }
 

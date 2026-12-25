@@ -1,13 +1,95 @@
 {
   "entities": {
+    "OnboardingProfile": {
+      "title": "Onboarding Profile",
+      "description": "Structured beginner fitness preferences saved during Phase 3 onboarding and editable from Profile.",
+      "type": "object",
+      "properties": {
+        "ageRange": {
+          "type": "string",
+          "enum": ["18–20", "21–24", "25–27", "28+"],
+          "description": "User-selected age range (never stores date of birth)."
+        },
+        "fitnessExperience": {
+          "type": "string",
+          "enum": [
+            "Complete beginner",
+            "Tried the gym before, but inconsistent",
+            "Beginner with some experience"
+          ],
+          "description": "Self-reported beginner fitness experience level."
+        },
+        "primaryGoal": {
+          "type": "string",
+          "enum": [
+            "Build a consistent gym habit",
+            "Build strength",
+            "Improve overall fitness",
+            "Improve stamina"
+          ],
+          "description": "Primary beginner fitness goal."
+        },
+        "workoutLocation": {
+          "type": "string",
+          "enum": [
+            "Gym membership",
+            "College gym",
+            "Home workouts",
+            "Not decided yet"
+          ],
+          "description": "Where the user plans to work out."
+        },
+        "weeklyAvailability": {
+          "type": "integer",
+          "enum": [2, 3, 4, 5],
+          "description": "Realistic number of workout days per week."
+        },
+        "preferredWorkoutDays": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Monday",
+              "Tuesday",
+              "Wednesday",
+              "Thursday",
+              "Friday",
+              "Saturday",
+              "Sunday"
+            ]
+          },
+          "minItems": 2,
+          "maxItems": 7,
+          "description": "Unique preferred workout days (at least two)."
+        },
+        "workoutPreference": {
+          "type": "string",
+          "enum": [
+            "Prefer working out alone",
+            "Prefer working out with others",
+            "Open to both"
+          ],
+          "description": "Preferred workout environment. Does not automatically enroll the user in a pod."
+        }
+      },
+      "required": [
+        "ageRange",
+        "fitnessExperience",
+        "primaryGoal",
+        "workoutLocation",
+        "weeklyAvailability",
+        "preferredWorkoutDays",
+        "workoutPreference"
+      ]
+    },
     "UserAccount": {
       "title": "User Account",
-      "description": "Basic authenticated account document for Phase 2. Stores no passwords, auth tokens, or onboarding fitness data.",
+      "description": "Private per-user account and Phase 3 onboarding profile document keyed by Firebase UID.",
       "type": "object",
       "properties": {
         "uid": {
           "type": "string",
-          "description": "Firebase Authentication UID matching the document ID."
+          "description": "Firebase Authentication UID matching the document ID (immutable)."
         },
         "fullName": {
           "type": "string",
@@ -16,22 +98,35 @@
         "email": {
           "type": "string",
           "format": "email",
-          "description": "Authenticated user's email address (private PII)."
+          "description": "Authenticated user's email address (private PII, immutable)."
         },
         "accountStatus": {
           "type": "string",
           "enum": ["ACTIVE"],
-          "description": "Account lifecycle status managed as ACTIVE on creation and protected from client modification."
+          "description": "Account lifecycle status managed as ACTIVE on creation (immutable)."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server-generated creation timestamp. Clients must submit FieldValue.serverTimestamp()."
+          "description": "Server-generated creation timestamp (immutable)."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server-generated last-updated timestamp. Clients must submit FieldValue.serverTimestamp()."
+          "description": "Server-generated last-updated timestamp."
+        },
+        "onboardingCompleted": {
+          "type": "boolean",
+          "description": "Whether the user has completed the Phase 3 onboarding flow."
+        },
+        "onboardingCompletedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated timestamp when onboarding was completed (immutable once set)."
+        },
+        "profile": {
+          "$ref": "#/entities/OnboardingProfile",
+          "description": "Nested Phase 3 onboarding preferences."
         }
       },
       "required": ["uid", "fullName", "email", "accountStatus", "createdAt", "updatedAt"]
@@ -40,7 +135,7 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Private per-user account document keyed strictly by Firebase Authentication UID."
+      "description": "Private per-user account and onboarding profile document keyed strictly by Firebase Authentication UID."
     }
   }
 }

@@ -4,13 +4,16 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.OnboardingDraft
+import com.example.data.model.OnboardingValidation
 import com.example.data.model.UserAccount
 import com.example.data.remote.GoogleAuthOutcome
-import com.example.data.repository.AuthRepository
+import com.example.data.remote.friendlyFirestoreErrorMessage
+import com.example.data.repository.AuthSessionGateway
+import com.example.data.repository.AuthSessionUser
 import com.example.data.repository.UserRepository
 import com.example.viewmodel.state.AuthActionState
 import com.example.viewmodel.state.AuthUiState
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -22,7 +25,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class AuthViewModel(
-    private val authRepository: AuthRepository,
+    private val authRepository: AuthSessionGateway,
     private val userRepository: UserRepository,
 ) : ViewModel() {
 
@@ -34,26 +37,30 @@ class AuthViewModel(
 
     private var userDocObserverJob: Job? = null
     private var activeObservedUid: String? = null
+    private var activeSessionUser: AuthSessionUser? = null
     private var autoSignInAttempted = false
+    private var pendingDisplayNameHint: String? = null
 
     init {
         viewModelScope.launch {
-            authRepository.observeAuthState().collect { firebaseUser ->
-                if (firebaseUser == null) {
+            authRepository.observeSession().collect { sessionUser ->
+                if (sessionUser == null) {
                     stopObservingUserAccount()
+                    activeSessionUser = null
                     _authUiState.value = AuthUiState.Unauthenticated
                 } else {
-                    handleAuthenticatedUser(firebaseUser)
+                    activeSessionUser = sessionUser
+                    handleAuthenticatedUser(sessionUser)
                 }
             }
         }
     }
 
     fun attemptSilentAutoSignInOnce(context: Context) {
-        if (autoSignInAttempted || authRepository.currentUser != null) return
+        if (autoSignInAttempted || authRepository.currentSession != null) return
         autoSignInAttempted = true
         viewModelScope.launch {
-            when (val outcome = authRepository.attemptSilentAutoSignIn(context)) {
+            when (authRepository.attemptSilentAutoSignIn(context)) {
                 is GoogleAuthOutcome.Success -> {
                     _actionState.update { it.copy(isSigningIn = false, errorMessage = null) }
                 }
@@ -69,19 +76,13 @@ class AuthViewModel(
 
     fun signInWithGoogle(context: Context, nameHint: String? = null) {
         if (_actionState.value.isSigningIn) return
+        pendingDisplayNameHint = nameHint?.trim()?.takeIf { it.isNotEmpty() }
         _actionState.update { it.copy(isSigningIn = true, errorMessage = null, infoMessage = null) }
         viewModelScope.launch {
             when (val outcome = authRepository.signInWithGoogle(context)) {
                 is GoogleAuthOutcome.Success -> {
-                    val user = outcome.user
-                    val effectiveName = nameHint?.trim()?.takeIf { it.isNotEmpty() } ?: user.displayName
-                    val ensureResult = userRepository.ensureUserAccount(
-                        fullNameHint = effectiveName,
-                        emailHint = user.email,
-                    )
-                    if (ensureResult.isFailure) {
-                        Log.w(TAG, "User account bootstrap encountered an error; continuing with observer.")
-                    }
+                    // AuthStateListener triggers handleAuthenticatedUser(), which atomically
+                    // ensures users/{uid} exists once and begins real-time observation.
                     _actionState.update {
                         it.copy(
                             isSigningIn = false,
@@ -91,9 +92,11 @@ class AuthViewModel(
                     }
                 }
                 GoogleAuthOutcome.Cancelled -> {
+                    pendingDisplayNameHint = null
                     _actionState.update { it.copy(isSigningIn = false) }
                 }
                 is GoogleAuthOutcome.Failure -> {
+                    pendingDisplayNameHint = null
                     _actionState.update {
                         it.copy(
                             isSigningIn = false,
@@ -105,29 +108,145 @@ class AuthViewModel(
         }
     }
 
-    fun updateAccountFullName(fullName: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
-        val currentState = _authUiState.value as? AuthUiState.Authenticated ?: run {
-            onResult(false, "Please sign in first.")
-            return
-        }
-        val trimmed = fullName.trim()
-        if (trimmed.isEmpty()) {
-            onResult(false, "Please enter your name.")
-            return
-        }
-        viewModelScope.launch {
+    fun retryLoadAccount() {
+        val session = activeSessionUser ?: authRepository.currentSession ?: return
+        stopObservingUserAccount()
+        handleAuthenticatedUser(session, forceRestart = true)
+    }
+
+    fun completeOnboarding(
+        draft: OnboardingDraft,
+        onSuccess: () -> Unit = {},
+    ) {
+        val currentState = _authUiState.value as? AuthUiState.Authenticated ?: return
+        if (currentState.isSavingOnboarding) return
+
+        val validationError = OnboardingValidation.validateForSubmission(draft)
+        if (validationError != null) {
             _authUiState.update { state ->
-                if (state is AuthUiState.Authenticated) state.copy(isSyncingProfile = true, profileError = null) else state
+                if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                    state.copy(onboardingError = validationError)
+                } else {
+                    state
+                }
             }
-            val result = userRepository.updateFullName(currentState.uid, trimmed)
+            return
+        }
+
+        val trimmedName = draft.fullName.trim()
+        val profile = draft.toProfile()
+
+        _authUiState.update { state ->
+            if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                state.copy(isSavingOnboarding = true, onboardingError = null)
+            } else {
+                state
+            }
+        }
+
+        viewModelScope.launch {
+            val result = userRepository.completeOnboarding(
+                userId = currentState.uid,
+                fullName = trimmedName,
+                profile = profile,
+            )
             result.fold(
                 onSuccess = {
                     _authUiState.update { state ->
-                        if (state is AuthUiState.Authenticated) {
+                        if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
                             state.copy(
-                                isSyncingProfile = false,
-                                userAccount = state.userAccount.copy(fullName = trimmed),
+                                userAccount = state.userAccount.copy(
+                                    fullName = trimmedName,
+                                    onboardingCompleted = true,
+                                    profile = profile,
+                                ),
+                                hasLoadedAccount = true,
+                                isSavingOnboarding = false,
+                                onboardingError = null,
                                 profileError = null,
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                    onSuccess()
+                },
+                onFailure = { error ->
+                    val friendly = friendlyFirestoreErrorMessage(
+                        error,
+                        fallback = "Unable to save your beginner plan right now. Please try again.",
+                    )
+                    _authUiState.update { state ->
+                        if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                            state.copy(
+                                isSavingOnboarding = false,
+                                onboardingError = friendly,
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    fun saveProfileChanges(
+        draft: OnboardingDraft,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        val currentState = _authUiState.value as? AuthUiState.Authenticated ?: run {
+            onResult(false, "Please sign in again to update your profile.")
+            return
+        }
+        if (currentState.isSavingProfile) return
+
+        val validationError = OnboardingValidation.validateForSubmission(draft)
+        if (validationError != null) {
+            _authUiState.update { state ->
+                if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                    state.copy(profileError = validationError, profileSaveSuccessMessage = null)
+                } else {
+                    state
+                }
+            }
+            onResult(false, validationError)
+            return
+        }
+
+        val trimmedName = draft.fullName.trim()
+        val profile = draft.toProfile()
+
+        _authUiState.update { state ->
+            if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                state.copy(
+                    isSavingProfile = true,
+                    profileError = null,
+                    profileSaveSuccessMessage = null,
+                )
+            } else {
+                state
+            }
+        }
+
+        viewModelScope.launch {
+            val result = userRepository.updateProfile(
+                userId = currentState.uid,
+                fullName = trimmedName,
+                profile = profile,
+            )
+            result.fold(
+                onSuccess = {
+                    _authUiState.update { state ->
+                        if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                            state.copy(
+                                isSavingProfile = false,
+                                userAccount = state.userAccount.copy(
+                                    fullName = trimmedName,
+                                    profile = profile,
+                                ),
+                                profileError = null,
+                                profileSaveSuccessMessage = "Your profile has been updated.",
                             )
                         } else {
                             state
@@ -135,11 +254,18 @@ class AuthViewModel(
                     }
                     onResult(true, null)
                 },
-                onFailure = {
-                    val friendly = "Unable to save your name right now. Check your internet connection and try again."
+                onFailure = { error ->
+                    val friendly = friendlyFirestoreErrorMessage(
+                        error,
+                        fallback = "Unable to save your profile right now. Please try again.",
+                    )
                     _authUiState.update { state ->
-                        if (state is AuthUiState.Authenticated) {
-                            state.copy(isSyncingProfile = false, profileError = friendly)
+                        if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                            state.copy(
+                                isSavingProfile = false,
+                                profileError = friendly,
+                                profileSaveSuccessMessage = null,
+                            )
                         } else {
                             state
                         }
@@ -150,9 +276,81 @@ class AuthViewModel(
         }
     }
 
+    fun updateAccountFullName(fullName: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        val currentState = _authUiState.value as? AuthUiState.Authenticated ?: run {
+            onResult(false, "Please sign in first.")
+            return
+        }
+        val trimmed = fullName.trim()
+        val validationError = OnboardingValidation.validateFullName(trimmed)
+        if (validationError != null) {
+            onResult(false, validationError)
+            return
+        }
+        viewModelScope.launch {
+            _authUiState.update { state ->
+                if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                    state.copy(isSavingProfile = true, profileError = null, profileSaveSuccessMessage = null)
+                } else {
+                    state
+                }
+            }
+            val result = userRepository.updateFullName(currentState.uid, trimmed)
+            result.fold(
+                onSuccess = {
+                    _authUiState.update { state ->
+                        if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                            state.copy(
+                                isSavingProfile = false,
+                                userAccount = state.userAccount.copy(fullName = trimmed),
+                                profileError = null,
+                                profileSaveSuccessMessage = "Your name has been updated.",
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                    onResult(true, null)
+                },
+                onFailure = { error ->
+                    val friendly = friendlyFirestoreErrorMessage(
+                        error,
+                        fallback = "Unable to save your name right now. Check your internet connection and try again.",
+                    )
+                    _authUiState.update { state ->
+                        if (state is AuthUiState.Authenticated && state.uid == currentState.uid) {
+                            state.copy(isSavingProfile = false, profileError = friendly)
+                        } else {
+                            state
+                        }
+                    }
+                    onResult(false, friendly)
+                },
+            )
+        }
+    }
+
+    fun clearOnboardingError() {
+        _authUiState.update { state ->
+            if (state is AuthUiState.Authenticated) state.copy(onboardingError = null) else state
+        }
+    }
+
+    fun clearProfileMessages() {
+        _authUiState.update { state ->
+            if (state is AuthUiState.Authenticated) {
+                state.copy(profileError = null, profileSaveSuccessMessage = null)
+            } else {
+                state
+            }
+        }
+    }
+
     fun signOut(context: Context, onComplete: () -> Unit = {}) {
         viewModelScope.launch {
             stopObservingUserAccount()
+            activeSessionUser = null
+            pendingDisplayNameHint = null
             authRepository.signOut(context)
             _actionState.value = AuthActionState()
             _authUiState.value = AuthUiState.Unauthenticated
@@ -164,40 +362,68 @@ class AuthViewModel(
         _actionState.update { it.copy(errorMessage = null, infoMessage = null) }
     }
 
-    private fun handleAuthenticatedUser(firebaseUser: FirebaseUser) {
-        val uid = firebaseUser.uid
+    private fun handleAuthenticatedUser(
+        sessionUser: AuthSessionUser,
+        forceRestart: Boolean = false,
+    ) {
+        val uid = sessionUser.uid
         if (uid.isBlank()) {
             _authUiState.value = AuthUiState.Unauthenticated
             return
         }
 
+        val resolvedDisplayName = pendingDisplayNameHint
+            ?: sessionUser.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "First Reps Member"
+        pendingDisplayNameHint = null
+
         val seedAccount = UserAccount(
             uid = uid,
-            fullName = firebaseUser.displayName?.trim().takeUnless { it.isNullOrEmpty() } ?: "First Reps Member",
-            email = firebaseUser.email?.trim().orEmpty(),
+            fullName = resolvedDisplayName,
+            email = sessionUser.email?.trim().orEmpty(),
             accountStatus = UserAccount.ACCOUNT_STATUS_ACTIVE,
         )
 
-        if (_authUiState.value !is AuthUiState.Authenticated ||
-            (_authUiState.value as? AuthUiState.Authenticated)?.uid != uid
-        ) {
+        val currentState = _authUiState.value
+        if (forceRestart || currentState !is AuthUiState.Authenticated || currentState.uid != uid) {
             _authUiState.value = AuthUiState.Authenticated(
                 uid = uid,
                 userAccount = seedAccount,
+                hasLoadedAccount = false,
                 isSyncingProfile = true,
+                profileLoadError = null,
             )
         }
 
-        if (activeObservedUid == uid && userDocObserverJob?.isActive == true) return
+        if (!forceRestart && activeObservedUid == uid && userDocObserverJob?.isActive == true) return
         stopObservingUserAccount()
         activeObservedUid = uid
 
         userDocObserverJob = viewModelScope.launch {
-            userRepository.ensureUserAccount(
+            val ensureResult = userRepository.ensureUserAccount(
                 fullNameHint = seedAccount.fullName,
                 emailHint = seedAccount.email,
-            ).onFailure {
-                Log.w(TAG, "Unable to verify user doc on login.")
+            )
+
+            val ensuredAccount = ensureResult.getOrNull()
+            ensureResult.onFailure { error ->
+                safeLogWarn("Unable to verify user doc on login.", error)
+                val friendly = friendlyFirestoreErrorMessage(
+                    error,
+                    fallback = "We couldn't load your account right now. Please check your connection and try again.",
+                )
+                _authUiState.update { state ->
+                    if (state is AuthUiState.Authenticated && state.uid == uid) {
+                        state.copy(
+                            hasLoadedAccount = false,
+                            isSyncingProfile = false,
+                            profileLoadError = friendly,
+                        )
+                    } else {
+                        state
+                    }
+                }
+                return@launch
             }
 
             userRepository.observeUserAccount(uid)
@@ -206,12 +432,17 @@ class AuthViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Error observing user account", firestoreError ?: error)
+                    safeLogWarn("Error observing user account", firestoreError ?: error)
+                    val friendly = friendlyFirestoreErrorMessage(
+                        firestoreError ?: error,
+                        fallback = "Unable to sync your profile right now. Please try again.",
+                    )
                     _authUiState.update { state ->
                         if (state is AuthUiState.Authenticated && state.uid == uid) {
                             state.copy(
                                 isSyncingProfile = false,
-                                profileError = "Unable to sync your profile right now. You can keep exploring.",
+                                profileLoadError = if (!state.hasLoadedAccount) friendly else null,
+                                profileError = if (state.hasLoadedAccount) friendly else state.profileError,
                             )
                         } else {
                             state
@@ -219,13 +450,15 @@ class AuthViewModel(
                     }
                 }
                 .collect { account ->
-                    if (account != null) {
+                    val resolved = account ?: ensuredAccount
+                    if (resolved != null) {
                         _authUiState.update { state ->
                             if (state is AuthUiState.Authenticated && state.uid == uid) {
                                 state.copy(
-                                    userAccount = account,
+                                    userAccount = resolved,
+                                    hasLoadedAccount = true,
                                     isSyncingProfile = false,
-                                    profileError = null,
+                                    profileLoadError = null,
                                 )
                             } else {
                                 state
@@ -234,7 +467,11 @@ class AuthViewModel(
                     } else {
                         _authUiState.update { state ->
                             if (state is AuthUiState.Authenticated && state.uid == uid) {
-                                state.copy(isSyncingProfile = false)
+                                state.copy(
+                                    hasLoadedAccount = true,
+                                    isSyncingProfile = false,
+                                    profileLoadError = null,
+                                )
                             } else {
                                 state
                             }
@@ -248,6 +485,14 @@ class AuthViewModel(
         userDocObserverJob?.cancel()
         userDocObserverJob = null
         activeObservedUid = null
+    }
+
+    private fun safeLogWarn(message: String, error: Throwable) {
+        try {
+            Log.w(TAG, message, error)
+        } catch (_: RuntimeException) {
+            // Ignore android.util.Log not mocked in JVM tests
+        }
     }
 
     override fun onCleared() {

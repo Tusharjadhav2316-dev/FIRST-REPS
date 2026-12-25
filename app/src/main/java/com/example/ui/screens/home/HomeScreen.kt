@@ -20,12 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,16 +36,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.UserAccount
 import com.example.data.sample.SampleData
 import com.example.ui.components.DarkBrandHeroSurface
 import com.example.ui.components.DemoNoticeBanner
 import com.example.ui.components.EncouragementCallout
 import com.example.ui.components.InitialsAvatar
 import com.example.ui.components.LimeAccentButton
-import com.example.ui.components.LimeProgressBar
 import com.example.ui.components.PodCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SoftTagChip
@@ -61,7 +64,10 @@ import com.example.viewmodel.FirstRepsUiState
 
 @Composable
 fun HomeScreen(
+    userAccount: UserAccount,
     uiState: FirstRepsUiState,
+    isSyncingProfile: Boolean,
+    profileError: String?,
     onStartWorkout: (String) -> Unit,
     onOpenProgramme: () -> Unit,
     onOpenPods: () -> Unit,
@@ -70,10 +76,18 @@ fun HomeScreen(
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val profile = userAccount.profile
     val currentWeek = uiState.currentWeek
     val nextSession = uiState.nextWorkoutSession
     val joinedPod = uiState.primaryJoinedPod
-    val remainingThisWeek = (currentWeek.totalCount - currentWeek.completedCount).coerceAtLeast(0)
+
+    val welcomeMessage = when (profile?.primaryGoal) {
+        "Build a consistent gym habit" -> "Two sessions a week. Small steps. Real consistency."
+        "Build strength" -> "Your fitness journey starts here."
+        "Improve overall fitness" -> "Small steps today build lasting confidence."
+        "Improve stamina" -> "Steady movement, calm pace, zero pressure."
+        else -> "Everyone starts at rep one."
+    }
 
     Box(
         modifier = modifier
@@ -97,15 +111,17 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Hey, ${uiState.user.firstName}!",
+                            text = "Hey, ${userAccount.firstName}!",
                             style = MaterialTheme.typography.headlineLarge,
                             color = ForestGreen,
+                            modifier = Modifier.testTag("home_greeting_name"),
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Small steps. Strong habits.",
+                            text = welcomeMessage,
                             style = MaterialTheme.typography.bodyMedium,
                             color = InkSecondary,
+                            modifier = Modifier.testTag("home_welcome_message"),
                         )
                     }
                     Box(
@@ -116,8 +132,25 @@ fun HomeScreen(
                             .testTag("home_avatar_button"),
                     ) {
                         InitialsAvatar(
-                            initials = uiState.user.initials,
+                            initials = userAccount.initials,
                             size = 46.dp,
+                        )
+                    }
+                }
+            }
+
+            if (isSyncingProfile || profileError != null) {
+                item(key = "sync_status") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (profileError != null) MaterialTheme.colorScheme.errorContainer else LimeGreenSoft,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = profileError ?: "Refreshing your profile…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (profileError != null) MaterialTheme.colorScheme.onErrorContainer else ForestGreen,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
                 }
@@ -161,7 +194,7 @@ fun HomeScreen(
                 }
             }
 
-            // Signature Dark Forest Green Programme Hero Card
+            // Signature Dark Forest Green Personalized Hero Card (no fake progress stats)
             item(key = "programme_hero") {
                 DarkBrandHeroSurface {
                     Column(modifier = Modifier.padding(20.dp)) {
@@ -171,34 +204,31 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             SoftTagChip(
-                                label = "WEEK ${currentWeek.weekNumber} OF 6",
+                                label = "STARTER PLAN",
                                 containerColor = LimeGreen,
                                 contentColor = OnLimeGreen,
                             )
                             Text(
-                                text = "${uiState.totalSessionsCompleted}/${uiState.totalSessionsPlanned} sessions (demo)",
+                                text = "2 calm sessions/week",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = WarmOffWhite.copy(alpha = 0.78f),
+                                color = WarmOffWhite.copy(alpha = 0.85f),
                             )
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            text = "Beginner Strength Programme",
+                            text = "Everyone starts at rep one.",
                             style = MaterialTheme.typography.headlineSmall,
                             color = WarmOffWhite,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = currentWeek.title,
+                            text = if (profile != null) {
+                                "Focused on ${profile.primaryGoal.lowercase()} at a beginner-friendly pace."
+                            } else {
+                                "Six-week beginner structure built for consistency."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = WarmOffWhite.copy(alpha = 0.78f),
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        LimeProgressBar(
-                            progress = uiState.overallProgrammeProgress,
-                            height = 8.dp,
-                            trackColor = ForestGreenMuted,
-                            fillColor = LimeGreen,
+                            color = WarmOffWhite.copy(alpha = 0.82f),
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Row(
@@ -208,12 +238,12 @@ fun HomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "UP NEXT",
+                                    text = "PREFERRED DAYS",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = LimeGreen.copy(alpha = 0.9f),
+                                    color = LimeGreen.copy(alpha = 0.92f),
                                 )
                                 Text(
-                                    text = nextSession.title,
+                                    text = profile?.formattedPreferredDays ?: "Set in Profile",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = WarmOffWhite,
                                 )
@@ -225,7 +255,7 @@ fun HomeScreen(
                                 modifier = Modifier.testTag("view_programme_chip"),
                             ) {
                                 Text(
-                                    text = "All weeks",
+                                    text = "Preview plan",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = WarmOffWhite,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -236,102 +266,72 @@ fun HomeScreen(
                 }
             }
 
-            // Weekly Progress Summary (Calm 2-session rhythm)
-            item(key = "weekly_progress") {
+            // Personalized Profile Summary Card (backed directly by Firestore)
+            item(key = "profile_summary") {
+                SectionHeader(
+                    title = "Your beginner setup",
+                    actionLabel = "Edit",
+                    onActionClick = onOpenProfile,
+                    actionTestTag = "home_edit_profile_link",
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_profile_summary_card"),
                     shape = RoundedCornerShape(20.dp),
                     color = SurfaceCard,
                     border = BorderStroke(1.dp, OutlineSubtle),
                 ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                    if (profile == null) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "This week's rhythm",
+                                text = "Profile details aren't available yet",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = InkPrimary,
                             )
                             Text(
-                                text = "${currentWeek.completedCount} of ${currentWeek.totalCount} done",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = ForestGreen,
+                                text = "Open Profile to add your beginner preferences.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSecondary,
                             )
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LimeProgressBar(
-                            progress = currentWeek.progressFraction,
-                            height = 7.dp,
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            currentWeek.sessions.forEach { session ->
-                                Surface(
-                                    onClick = { onStartWorkout(session.id) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("weekly_session_${session.id}"),
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (session.isCompleted) LimeGreenSoft else WarmOffWhite,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (session.isCompleted) ForestGreen.copy(alpha = 0.25f) else OutlineSubtle,
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (session.isCompleted) {
-                                                Icons.Rounded.CheckCircle
-                                            } else {
-                                                Icons.Rounded.RadioButtonUnchecked
-                                            },
-                                            contentDescription = if (session.isCompleted) "Completed" else "Planned",
-                                            tint = if (session.isCompleted) ForestGreen else InkSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Column {
-                                            Text(
-                                                text = "Session ${session.sessionNumber}",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = InkPrimary,
-                                            )
-                                            Text(
-                                                text = if (session.isCompleted) "Completed" else "Planned",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = InkSecondary,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                    } else {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            ProfileSummaryLine(
+                                icon = Icons.Rounded.StarOutline,
+                                label = "Experience",
+                                value = profile.fitnessExperience,
+                            )
+                            HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
+                            ProfileSummaryLine(
+                                icon = Icons.Rounded.Flag,
+                                label = "Primary goal",
+                                value = profile.primaryGoal,
+                            )
+                            HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
+                            ProfileSummaryLine(
+                                icon = Icons.Rounded.Schedule,
+                                label = "Weekly availability",
+                                value = profile.formattedWeeklyAvailability,
+                            )
+                            HorizontalDivider(color = OutlineSubtle, modifier = Modifier.padding(vertical = 10.dp))
+                            ProfileSummaryLine(
+                                icon = Icons.Rounded.CalendarMonth,
+                                label = "Preferred days",
+                                value = profile.formattedPreferredDays,
+                            )
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = if (remainingThisWeek == 0) {
-                                "Nice work — you completed both planned sessions for Week ${currentWeek.weekNumber}."
-                            } else {
-                                "$remainingThisWeek planned session${if (remainingThisWeek == 1) "" else "s"} left this week. Go at your own pace."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkSecondary,
-                        )
                     }
                 }
             }
 
-            // Next Workout Card with Primary CTA
+            // Starter Workout Preview Card
             item(key = "next_workout") {
-                SectionHeader(title = "Next workout")
+                SectionHeader(title = "Starter workout preview")
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -341,7 +341,7 @@ fun HomeScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "Week ${nextSession.weekNumber} · Session ${nextSession.sessionNumber}",
+                            text = "Week ${nextSession.weekNumber} · Session ${nextSession.sessionNumber} (preview)",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = ForestGreen,
                         )
@@ -353,7 +353,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = nextSession.subtitle,
+                            text = currentWeek.description,
                             style = MaterialTheme.typography.bodyMedium,
                             color = InkSecondary,
                         )
@@ -394,7 +394,7 @@ fun HomeScreen(
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                         LimeAccentButton(
-                            text = "Start Workout",
+                            text = "Preview Workout",
                             onClick = { onStartWorkout(nextSession.id) },
                             trailingIcon = Icons.AutoMirrored.Rounded.ArrowForward,
                             testTag = "home_start_workout_button",
@@ -431,7 +431,7 @@ fun HomeScreen(
             // Beginner Pod Preview
             item(key = "pod_preview") {
                 SectionHeader(
-                    title = "Your beginner pod",
+                    title = "Optional beginner pods",
                     actionLabel = "View Pods",
                     onActionClick = onOpenPods,
                     actionTestTag = "home_view_pods_button",
@@ -474,10 +474,10 @@ fun HomeScreen(
                 EncouragementCallout(quote = SampleData.encouragementMessages.first())
             }
 
-            // Demo Transparency Note
-            item(key = "demo_note") {
+            // Transparency Note
+            item(key = "phase_note") {
                 DemoNoticeBanner(
-                    text = "Sample Phase 1 data shown. Progress resets when the app closes until Phase 2 cloud sync is added.",
+                    text = "Your account and onboarding profile sync securely with Cloud Firestore. Workout history tracking is planned for a future phase.",
                 )
                 Spacer(modifier = Modifier.height(12.dp))
             }
@@ -486,8 +486,48 @@ fun HomeScreen(
 }
 
 @Composable
+private fun ProfileSummaryLine(
+    icon: ImageVector,
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(LimeGreenSoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = ForestGreen,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = InkSecondary,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = InkPrimary,
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickUtilityTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     title: String,
     subtitle: String,
     onClick: () -> Unit,

@@ -2,6 +2,8 @@ package com.example.data.remote
 
 import android.content.Context
 import com.example.R
+import com.example.data.model.OnboardingProfile
+import com.example.data.model.OnboardingValidation
 import com.example.data.model.UserAccount
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -19,10 +21,33 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+interface UserAccountRemoteDataSource {
+    fun observeUserAccount(userId: String): Flow<UserAccount?>
+
+    suspend fun ensureUserAccountExists(
+        fullNameHint: String?,
+        emailHint: String?,
+    ): Result<UserAccount>
+
+    suspend fun updateFullName(userId: String, newFullName: String): Result<Unit>
+
+    suspend fun completeOnboarding(
+        userId: String,
+        fullName: String,
+        profile: OnboardingProfile,
+    ): Result<Unit>
+
+    suspend fun updateProfile(
+        userId: String,
+        fullName: String,
+        profile: OnboardingProfile,
+    ): Result<Unit>
+}
+
 class FirestoreDataSource(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-) {
+) : UserAccountRemoteDataSource {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id),
@@ -37,7 +62,7 @@ class FirestoreDataSource(
         return uid
     }
 
-    fun observeUserAccount(userId: String): Flow<UserAccount?> = flow {
+    override fun observeUserAccount(userId: String): Flow<UserAccount?> = flow {
         val path = "$USERS_COLLECTION/$userId"
         emitAll(
             db.collection(USERS_COLLECTION)
@@ -63,69 +88,141 @@ class FirestoreDataSource(
         )
     }
 
-    suspend fun ensureUserAccountExists(
+    override suspend fun ensureUserAccountExists(
         fullNameHint: String?,
         emailHint: String?,
     ): Result<UserAccount> {
         var docPath = "$USERS_COLLECTION/unauthenticated"
+        var currentOp = OperationType.CREATE
         return try {
             val uid = requireUserId()
             val docRef = db.collection(USERS_COLLECTION).document(uid)
             docPath = docRef.path
-            val existing = docRef.get().await()
-            if (existing.exists()) {
-                val account = existing.toObject(
-                    UserAccount::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
-                ) ?: UserAccount(
-                    uid = uid,
-                    fullName = sanitizeName(fullNameHint),
-                    email = sanitizeEmail(emailHint),
-                    accountStatus = UserAccount.ACCOUNT_STATUS_ACTIVE,
-                )
-                return Result.success(account)
-            }
-
             val cleanName = sanitizeName(fullNameHint)
             val cleanEmail = sanitizeEmail(emailHint)
-            val createPayload = mapOf(
-                "uid" to uid,
-                "fullName" to cleanName,
-                "email" to cleanEmail,
-                "accountStatus" to UserAccount.ACCOUNT_STATUS_ACTIVE,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            docRef.set(createPayload).await()
 
-            Result.success(
-                UserAccount(
-                    uid = uid,
-                    fullName = cleanName,
-                    email = cleanEmail,
-                    accountStatus = UserAccount.ACCOUNT_STATUS_ACTIVE,
-                ),
-            )
+            val account = db.runTransaction { transaction ->
+                currentOp = OperationType.GET
+                val existing = transaction.get(docRef)
+                if (existing.exists()) {
+                    existing.toObject(
+                        UserAccount::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ) ?: UserAccount(
+                        uid = uid,
+                        fullName = cleanName,
+                        email = cleanEmail,
+                        accountStatus = UserAccount.ACCOUNT_STATUS_ACTIVE,
+                        onboardingCompleted = false,
+                    )
+                } else {
+                    currentOp = OperationType.CREATE
+                    val createPayload = mapOf(
+                        "uid" to uid,
+                        "fullName" to cleanName,
+                        "email" to cleanEmail,
+                        "accountStatus" to UserAccount.ACCOUNT_STATUS_ACTIVE,
+                        "onboardingCompleted" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    transaction.set(docRef, createPayload)
+                    UserAccount(
+                        uid = uid,
+                        fullName = cleanName,
+                        email = cleanEmail,
+                        accountStatus = UserAccount.ACCOUNT_STATUS_ACTIVE,
+                        onboardingCompleted = false,
+                    )
+                }
+            }.await()
+
+            Result.success(account)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleFirestoreError(e, currentOp, docPath)
             Result.failure(e)
         }
     }
 
-    suspend fun updateFullName(userId: String, newFullName: String): Result<Unit> {
+    override suspend fun updateFullName(userId: String, newFullName: String): Result<Unit> {
         var docPath = "$USERS_COLLECTION/$userId"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user changed; refusing cross-user update." }
             val trimmed = newFullName.trim().take(UserAccount.MAX_FULL_NAME_LENGTH)
-            require(trimmed.isNotEmpty()) { "Name cannot be empty." }
+            val validationError = OnboardingValidation.validateFullName(trimmed)
+            require(validationError == null) { validationError ?: "Invalid name." }
             val docRef = db.collection(USERS_COLLECTION).document(uid)
             docPath = docRef.path
             docRef.update(
                 mapOf(
                     "fullName" to trimmed,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun completeOnboarding(
+        userId: String,
+        fullName: String,
+        profile: OnboardingProfile,
+    ): Result<Unit> {
+        var docPath = "$USERS_COLLECTION/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user update." }
+            val trimmedName = fullName.trim()
+            val validationError = OnboardingValidation.validateProfileForUpdate(trimmedName, profile)
+            require(validationError == null) { validationError ?: "Please complete all required fields." }
+
+            val docRef = db.collection(USERS_COLLECTION).document(uid)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "fullName" to trimmedName,
+                    "onboardingCompleted" to true,
+                    "onboardingCompletedAt" to FieldValue.serverTimestamp(),
+                    "profile" to profile.toFirestoreMap(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateProfile(
+        userId: String,
+        fullName: String,
+        profile: OnboardingProfile,
+    ): Result<Unit> {
+        var docPath = "$USERS_COLLECTION/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed; refusing cross-user update." }
+            val trimmedName = fullName.trim()
+            val validationError = OnboardingValidation.validateProfileForUpdate(trimmedName, profile)
+            require(validationError == null) { validationError ?: "Please review your profile details." }
+
+            val docRef = db.collection(USERS_COLLECTION).document(uid)
+            docPath = docRef.path
+            docRef.update(
+                mapOf(
+                    "fullName" to trimmedName,
+                    "profile" to profile.toFirestoreMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             ).await()

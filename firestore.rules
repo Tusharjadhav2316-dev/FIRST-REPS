@@ -28,7 +28,7 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidUserAccount(data) {
+    function isValidUserAccountCore(data) {
       return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
@@ -37,7 +37,103 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    // Phase 2 foundation: private basic user account document
+    function isValidPreferredDays(days) {
+      return days is list &&
+             days.size() >= 2 &&
+             days.size() <= 7 &&
+             days.toSet().size() == days.size() &&
+             days.hasOnly([
+               'Monday',
+               'Tuesday',
+               'Wednesday',
+               'Thursday',
+               'Friday',
+               'Saturday',
+               'Sunday'
+             ]);
+    }
+
+    function isValidOnboardingProfile(profile) {
+      return profile is map &&
+             profile.keys().hasAll([
+               'ageRange',
+               'fitnessExperience',
+               'primaryGoal',
+               'workoutLocation',
+               'weeklyAvailability',
+               'preferredWorkoutDays',
+               'workoutPreference'
+             ]) &&
+             profile.keys().hasOnly([
+               'ageRange',
+               'fitnessExperience',
+               'primaryGoal',
+               'workoutLocation',
+               'weeklyAvailability',
+               'preferredWorkoutDays',
+               'workoutPreference'
+             ]) &&
+             profile.ageRange is string &&
+             profile.ageRange in ['18–20', '21–24', '25–27', '28+'] &&
+             profile.fitnessExperience is string &&
+             profile.fitnessExperience in [
+               'Complete beginner',
+               'Tried the gym before, but inconsistent',
+               'Beginner with some experience'
+             ] &&
+             profile.primaryGoal is string &&
+             profile.primaryGoal in [
+               'Build a consistent gym habit',
+               'Build strength',
+               'Improve overall fitness',
+               'Improve stamina'
+             ] &&
+             profile.workoutLocation is string &&
+             profile.workoutLocation in [
+               'Gym membership',
+               'College gym',
+               'Home workouts',
+               'Not decided yet'
+             ] &&
+             profile.weeklyAvailability is int &&
+             profile.weeklyAvailability in [2, 3, 4, 5] &&
+             isValidPreferredDays(profile.preferredWorkoutDays) &&
+             profile.workoutPreference is string &&
+             profile.workoutPreference in [
+               'Prefer working out alone',
+               'Prefer working out with others',
+               'Open to both'
+             ];
+    }
+
+    function isValidOnboardingStateOnUpdate() {
+      let inc = incoming();
+      let ext = existing();
+      let hasProfile = 'profile' in inc;
+      let completedNow = ('onboardingCompleted' in inc) && inc.onboardingCompleted == true;
+      let wasCompleted = ('onboardingCompleted' in ext) && ext.onboardingCompleted == true;
+
+      return (!('onboardingCompleted' in inc) || inc.onboardingCompleted is bool) &&
+             (!('onboardingCompletedAt' in inc) ||
+               (inc.onboardingCompletedAt is timestamp && inc.onboardingCompletedAt <= request.time)) &&
+             (!hasProfile || isValidOnboardingProfile(inc.profile)) &&
+             // Once onboarding is completed, it cannot be reverted and its completion timestamp is immutable
+             (!wasCompleted || (
+               completedNow &&
+               (!('onboardingCompletedAt' in ext) || inc.onboardingCompletedAt == ext.onboardingCompletedAt)
+             )) &&
+             // Completing onboarding requires a valid profile and server timestamp
+             (!completedNow || (
+               hasProfile &&
+               ('onboardingCompletedAt' in inc) &&
+               inc.onboardingCompletedAt is timestamp &&
+               inc.onboardingCompletedAt <= request.time
+             )) &&
+             // Cannot set onboardingCompletedAt unless onboardingCompleted is true
+             (!('onboardingCompletedAt' in inc) || completedNow);
+    }
+
+    // Phase 2 + Phase 3: private user account & onboarding profile document
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -45,19 +141,35 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['uid', 'fullName', 'email', 'accountStatus', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'fullName', 'email', 'accountStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'uid',
+                         'fullName',
+                         'email',
+                         'accountStatus',
+                         'createdAt',
+                         'updatedAt',
+                         'onboardingCompleted'
+                       ]) &&
                        incoming().uid == request.auth.uid &&
                        incoming().accountStatus == 'ACTIVE' &&
-                       isValidUserAccount(incoming());
+                       (!('onboardingCompleted' in incoming()) || incoming().onboardingCompleted == false) &&
+                       isValidUserAccountCore(incoming());
 
       allow update: if isOwner(userId) &&
                        isValidId(userId) &&
-                       isValidUserAccount(incoming()) &&
+                       isValidUserAccountCore(incoming()) &&
                        incoming().uid == existing().uid &&
                        incoming().email == existing().email &&
                        incoming().accountStatus == existing().accountStatus &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName',
+                         'updatedAt',
+                         'onboardingCompleted',
+                         'onboardingCompletedAt',
+                         'profile'
+                       ]) &&
+                       isValidOnboardingStateOnUpdate();
 
       allow delete: if false;
     }

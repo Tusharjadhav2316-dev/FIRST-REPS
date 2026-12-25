@@ -1,21 +1,21 @@
-# First Reps — Android Application (Phase 2)
+# First Reps — Android Application (Phase 3)
 
 > **Everyone starts at rep one.**
 
-First Reps is a beginner-first native Android fitness application designed to help gym beginners—especially Indian college students and early-career professionals—confidently complete their first six weeks of gym training through calm structure, clear beginner guides, optional small peer pods, and a guilt-free **Return Pass**.
+First Reps is a beginner-first native Android fitness application built to help gym beginners—especially college students aged 18–24 and early-career adults—confidently build consistency through calm structure, clear beginner guides, optional small peer pods, and a guilt-free **Return Pass**.
 
 ---
 
-## Technology Stack (Confirmed Android Architecture)
+## Technology Stack
 
 - **Language:** Kotlin
-- **UI Framework:** Jetpack Compose + Material 3 (customised to First Reps brand palette)
-- **Navigation:** Navigation Compose (auth-gated root + 4 bottom tabs + secondary screens)
-- **Typography:** Plus Jakarta Sans & Inter, bundled locally in `res/font/`
-- **Images:** Coil Compose (`AsyncImage`) with generated editorial illustrations
+- **UI Framework:** Jetpack Compose + Material 3 (First Reps brand palette)
+- **Navigation:** Navigation Compose with auth- and onboarding-gated root routing
+- **Typography:** Plus Jakarta Sans & Inter (bundled locally in `res/font/`)
 - **State Management:** MVVM (`AuthViewModel`, `FirstRepsViewModel`, `StateFlow`)
-- **Backend & Auth (Phase 2):** Firebase Authentication (Google Sign-In via Jetpack Credential Manager) & Cloud Firestore Enterprise (`users/{uid}`)
-- **Security Rules:** Zero-trust `firestore.rules` verified locally against the Firestore emulator (`firestore.test.js`)
+- **Backend & Auth:** Firebase Authentication (Google Sign-In via Jetpack Credential Manager) & Cloud Firestore Enterprise (`gen-lang-client-0444964240`)
+- **Android Package:** `com.aistudio.firstreps.krmvqt`
+- **No new third-party dependencies were added in Phase 3.**
 
 ### Official Brand Colour System
 | Role | Colour | Hex |
@@ -26,73 +26,98 @@ First Reps is a beginner-first native Android fitness application designed to he
 
 ---
 
-## Phase 2 — Firebase Integration & Database Foundation
+## Phase 3 — Personalised Onboarding & User Profiles
 
-### Firestore Structure (`users/{uid}`)
+### Authentication & Onboarding Flow
+1. User signs in with Google (Credential Manager) or restores an existing session.
+2. `AuthViewModel` resolves the Firebase UID and atomically ensures `users/{uid}` exists via `db.runTransaction`.
+3. The app waits for the Firestore account snapshot before choosing the destination so returning users never flash onboarding.
+4. If loading fails (e.g., offline or permission denied), a friendly retry/sign-out screen is displayed.
+5. If `onboardingCompleted` is `false` or `profile` is missing/invalid (including legacy Phase 2 accounts), the user completes the 8-step onboarding wizard:
+   1. Full name (prefilled, editable) & age range (`18–20`, `21–24`, `25–27`, `28+`)
+   2. Fitness experience
+   3. Primary fitness goal
+   4. Workout location
+   5. Weekly availability (`2`, `3`, `4`, or `5` days — core programme stays calm at 2 sessions/week)
+   6. Preferred workout days (`Monday`–`Sunday`, multi-select, at least 2 required, friendly mismatch notice)
+   7. Workout environment preference (solo-friendly; never auto-joins a pod)
+   8. Confirmation review with per-row edit actions and **"Create My Beginner Plan"**
+6. Onboarding navigates to the personalised dashboard only after Firestore persistence succeeds.
+7. All UI state is keyed by `state.uid` (`key(state.uid)` and `viewModel(key = state.uid)`) so switching accounts never leaks data.
+
+### Updated Firestore Schema (`users/{uid}`)
 | Field | Type | Notes |
 |---|---|---|
 | `uid` | `string` | Matches Firebase Auth UID & document ID (immutable) |
 | `fullName` | `string` | 1–80 characters (editable by owner) |
-| `email` | `string` | Private PII, owner-only read (immutable from client) |
-| `accountStatus` | `string` | `ACTIVE` on creation (protected from client mutation) |
+| `email` | `string` | Authenticated user's email (private PII, immutable) |
+| `accountStatus` | `string` | `ACTIVE` on creation (immutable) |
 | `createdAt` | `timestamp` | `FieldValue.serverTimestamp()` (immutable) |
 | `updatedAt` | `timestamp` | `FieldValue.serverTimestamp()` |
+| `onboardingCompleted` | `boolean` | `false` on creation; `true` once onboarding completes (cannot be reverted) |
+| `onboardingCompletedAt` | `timestamp` | `FieldValue.serverTimestamp()` set on completion (immutable once set) |
+| `profile.ageRange` | `string` | `18–20`, `21–24`, `25–27`, `28+` |
+| `profile.fitnessExperience` | `string` | Allowlisted beginner experience value |
+| `profile.primaryGoal` | `string` | Allowlisted primary goal value |
+| `profile.workoutLocation` | `string` | Allowlisted workout location value |
+| `profile.weeklyAvailability` | `int` | `2`, `3`, `4`, or `5` |
+| `profile.preferredWorkoutDays` | `string[]` | 2–7 unique valid full weekday names (`Monday`–`Sunday`) |
+| `profile.workoutPreference` | `string` | Allowlisted workout environment preference |
 
-No passwords, auth tokens, or fitness onboarding data are stored in `users/{uid}` in Phase 2.
+### Security Rules Changes (`firestore.rules`)
+- Default deny retained for all unspecified collections/paths.
+- Owner-only `get`; `list` and `delete` remain denied.
+- Create allows the Phase 2 core fields (with optional `onboardingCompleted: false`), blocking premature `onboardingCompleted: true` without a valid profile.
+- Update allows only `fullName`, `updatedAt`, `onboardingCompleted`, `onboardingCompletedAt`, and `profile`, validating all nested types, enum allowlists, unique weekday list (`2..7`), and server timestamp bounds (`<= request.time`).
+- Immutable fields preserved: `uid`, `email`, `accountStatus`, `createdAt`, and `onboardingCompletedAt` (once set). `onboardingCompleted` cannot be reverted to `false`.
+- Updated rules were verified locally (12/12 passing) and deployed via `DeployRules`.
 
-### Configuration Files
-- `app/google-services.json` — Android Firebase config for `com.aistudio.firstreps.krmvqt`
-- `app/src/main/res/values/firebase_applet_config.xml` — Named Firestore database ID (`firestore_database_id`)
-- `firebase-blueprint.json` — Intermediate representation of the Phase 2 Firestore schema
-- `firestore.rules` — Hardened zero-trust rules enforcing owner-only read/write, strict field allowlists, immutable fields, and default-deny on unspecified paths
-- `firebase.json` — Single-database emulator config bound to port `8085`
-- `firestore.test.js` — Local rules unit tests run with `@firebase/rules-unit-testing`
+---
 
-### Testing & Deploying Security Rules
+## Testing Commands & Results
+
 ```bash
-# Run local rules unit tests against the Firestore emulator (port 8085)
+# 1. Android unit tests + Robolectric Compose UI tests
+./gradlew :app:testDebugUnitTest
+
+# 2. Firestore security rules unit tests (emulator on port 8085)
 FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
 
-# Deploy rules via AI Studio DeployRules RPC or locally with Firebase CLI:
-firebase deploy --only firestore:rules
+# 3. Android Kotlin/APK compilation check
+./gradlew :app:compileDebugKotlin
 ```
 
-### Manual Firebase Console Note (Email/Password Auth)
-Automated provisioning in AI Studio enables **Google Sign-In (Credential Manager)** and **Firestore Enterprise**. To also support Email/Password sign-in later, enable **Email/Password** manually under **Firebase Console → Authentication → Sign-in method**.
+| Category | Result | Details |
+|---|---|---|
+| Android Build (`compile_applet`) | PASS | Clean compilation |
+| Unit Tests (`OnboardingValidationTest`, `FirstRepsViewModelTest`, `ExampleUnitTest`, `ExampleRobolectricTest`) | PASS | All passed |
+| ViewModel & Repository Tests (`AuthViewModelPhase3Test`) | PASS | Journeys 1–5, legacy accounts, duplicate-submit guard, error mapping |
+| Robolectric Compose UI Tests (`Phase3ComposeUiTest`) | PASS | 8-step onboarding, validation, mismatch notice, saving/error banners, dashboard personalisation, profile view/edit/logout |
+| Firestore Security Rules (`firestore.test.js`) | PASS | 12/12 passed against local emulator |
+| Rules Deployment (`fax.DeployRules`) | PASS | Deployed to `gen-lang-client-0444964240` |
 
 ---
 
-## Implemented Screens (All 11)
+## Known Limitations & Manual Verification
 
-1. **Welcome / Landing Screen** — Branding, tagline, illustration, Get Started & Log In CTAs.
-2. **Sign-Up Screen** — Optional display name hint + Google Sign-In via Credential Manager (loading & error states).
-3. **Login Screen** — Google Sign-In via Credential Manager with session persistence, loading spinner, and friendly error banner.
-4. **Beginner Onboarding** — 5-step friendly flow (local preview until Phase 3).
-5. **Main Dashboard (Home)** — Greeting synced with authenticated account name, Week 1–6 hero card, weekly progress, next workout CTA, shortcuts, pod preview, and encouragement.
-6. **Six-Week Programme Overview** — Expandable Weeks 1–6 (sample data until Phase 4).
-7. **Workout Session Detail** — Demo exercise prescriptions, check-off mode, and completion feedback.
-8. **Exercise Library** — Search, category filters, empty state, and beginner tips bottom sheet.
-9. **Beginner Pods** — Optional 3–5 member starter pods and supportive notes (sample data until Phase 6).
-10. **Return Pass** — Calm illustration and 5 guilt-free restart options.
-11. **Profile & Settings** — Real Firebase email/status, Firestore-backed full name editing, preferences (local until Phase 3), notification toggles, About dialog, and real Firebase Sign-Out.
+- **No Android Emulator/ADB in build container:** Real Google Sign-In interactive sheets, offline airplane-mode device toggling, and live multi-account switching on physical hardware could not be executed in this container.
+- **No local `.git` repository in container:** Push to `Tusharjadhav2316-dev/first-reps` (`main`) must be done via the **AI Studio GitHub panel** (or from an exported ZIP locally).
+- **Email/Password Auth:** Automated AI Studio provisioning configures Google Sign-In (Credential Manager) only. Email/Password requires manual enablement in Firebase Console.
+- **Out of scope (future phases):** Six-week programme backend, workout session tracking, pod backend, Return Pass backend, and admin features remain unchanged as preview/local UI from Phase 1.
 
----
-
-## Current Limitations (Phase 2)
-
-- **Auth Provider:** Google Sign-In is live; Email/Password Auth requires manual Firebase Console activation.
-- **Data Scope:** Only `users/{uid}` persists in Firestore in Phase 2. Onboarding preferences, programme state, workouts, pods, and Return Pass remain in-memory sample data until Phases 3–7.
-- **Exercise Content:** Exercise lists and prescriptions remain placeholder demo content awaiting professional review.
-- **Device/Emulator Testing:** Interactive Google Sign-In UI flow cannot be executed directly in this build container (no ADB/emulator available here).
+### Manual Device / Emulator Verification Checklist
+1. Sign in with Google on a brand-new account → complete all 8 onboarding steps → tap **Create My Beginner Plan** → confirm redirect to personalised Home dashboard.
+2. Close and relaunch the app → verify session restores straight to the personalised dashboard without flashing onboarding.
+3. Open **Profile** → tap **Edit Profile** → update goal and preferred days → save → relaunch and confirm persistence.
+4. Sign out and sign in with a second Google account → verify zero data from account 1 appears.
+5. Enable airplane mode while saving profile/onboarding → verify friendly offline error banner appears and does not navigate or falsely claim success; disable airplane mode and retry.
 
 ---
 
-## Planned Roadmap
-
-- **Phase 3:** Persistent beginner onboarding and user profile data
-- **Phase 4:** Six-week programme and exercise library backend
+## Roadmap
+- **Phase 4:** Six-week programme & exercise library backend
 - **Phase 5:** Workout sessions, completion, and progress tracking
 - **Phase 6:** Beginner pods and shared weekly goals
-- **Phase 7:** Return Pass and restart experience
-- **Phase 8:** Admin and programme management
-- **Phase 9:** Testing, security review, performance, and release readiness
+- **Phase 7:** Return Pass backend
+- **Phase 8:** Admin & programme management
+- **Phase 9:** Final testing, security review, performance, and release readiness
