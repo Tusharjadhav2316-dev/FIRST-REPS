@@ -1,0 +1,46 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Basic authenticated account document for Phase 2. Stores no passwords, auth tokens, or onboarding fitness data.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "User's display name (1 to 80 characters)."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Authenticated user's email address (private PII)."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["ACTIVE"],
+          "description": "Account lifecycle status managed as ACTIVE on creation and protected from client modification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp. Clients must submit FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last-updated timestamp. Clients must submit FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["uid", "fullName", "email", "accountStatus", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private per-user account document keyed strictly by Firebase Authentication UID."
+    }
+  }
+}

@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">First Reps</string>
+    <string name="tagline">Everyone starts at rep one.</string>
+    <string name="demo_mode_notice">Phase 1 Demo — Sample data only. No account or cloud sync yet.</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_programme">Programme</string>
+    <string name="nav_pods">Pods</string>
+    <string name="nav_profile">Profile</string>
+</resources>

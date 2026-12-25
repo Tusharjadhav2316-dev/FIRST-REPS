@@ -1,0 +1,6 @@
+{
+  "name": "First Reps",
+  "description": "Beginner-friendly six-week gym training, simple workout guides, supportive pods, and a guilt-free Return Pass.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
